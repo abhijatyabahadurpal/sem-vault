@@ -67,6 +67,11 @@ import {
 } from '@/data';
 import { supabase, supabaseConfigured } from '@/lib/supabase';
 import type { Session } from '@supabase/supabase-js';
+import { ToastProvider, useToast } from '@/components/Toast';
+import { AdminPanel } from '@/admin/AdminPanel';
+import { getMyRole } from '@/lib/adminApi';
+import type { StaffRole } from '@/lib/adminApi';
+import { ShieldCheck, CalendarPlus as CalSubscribe, Copy as CopyIcon } from 'lucide-react';
 
 type FilterId = ResourceType | 'all';
 
@@ -124,8 +129,110 @@ function storedToResource(row: StoredResource): Resource {
 export default function App() {
   return (
     <AppearanceProvider>
-      <AppInner />
+      <ToastProvider>
+        <Root />
+      </ToastProvider>
     </AppearanceProvider>
+  );
+}
+
+function Root() {
+  const [path, setPath] = useState(() => window.location.pathname);
+  useEffect(() => {
+    function onPop() { setPath(window.location.pathname); }
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+  if (path === '/admin') {
+    return (
+      <AppearanceProvider>
+        <AdminGate />
+      </AppearanceProvider>
+    );
+  }
+  return <AppInner />;
+}
+
+function AdminGate() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    void supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setReady(true);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+  if (!ready) return null;
+  if (!session) return <AdminSignIn />;
+  return <AdminPanel session={session} />;
+}
+
+function AdminSignIn() {
+  const navigate = (to: string) => { window.history.pushState({}, '', to); window.dispatchEvent(new PopStateEvent('popstate')); };
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { push } = useToast();
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (err) {
+      const msg = err.message.toLowerCase();
+      setError(msg.includes('invalid login credentials')
+        ? 'That email and password do not match an account.'
+        : 'Could not sign in — please try again.');
+      setBusy(false);
+      return;
+    }
+    const { data: sessionData } = await supabase.auth.getSession();
+    const role = await getMyRole(sessionData.data.session);
+    if (role !== 'admin' && role !== 'moderator') {
+      push('error', 'Not authorized — this area is for moderators and admins.');
+      await supabase.auth.signOut();
+      navigate('/');
+      return;
+    }
+    setBusy(false);
+  }
+
+  return (
+    <div className="min-h-screen grid place-items-center px-4">
+      <div className="glass-strong w-full max-w-md rounded-[28px] overflow-hidden animate-scale-in">
+        <div className="relative overflow-hidden bg-ink-900 px-6 py-7 text-white">
+          <div className="relative z-10">
+            <div className="w-11 h-11 rounded-2xl bg-white/10 border border-white/15 grid place-items-center mb-5"><ShieldCheck className="w-5 h-5 text-brand-300" /></div>
+            <p className="text-[11px] uppercase tracking-[0.18em] font-800 text-brand-300">SemVault staff</p>
+            <h2 className="font-display font-800 text-2xl mt-2">Admin sign in</h2>
+            <p className="text-white/55 text-sm mt-2">This area is only for moderators and admins.</p>
+          </div>
+          <div className="absolute -right-12 -top-20 w-48 h-48 rounded-full border-[28px] border-brand-400/15" />
+        </div>
+        <form onSubmit={submit} className="p-6 space-y-4">
+          <div>
+            <label className="block text-[11px] uppercase tracking-[0.14em] font-800 text-ink-500 mb-1.5">Email address</label>
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full rounded-xl border border-ink-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-brand-400 focus:ring-4 focus:ring-brand-100" />
+          </div>
+          <div>
+            <label className="block text-[11px] uppercase tracking-[0.14em] font-800 text-ink-500 mb-1.5">Password</label>
+            <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-xl border border-ink-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-brand-400 focus:ring-4 focus:ring-brand-100" />
+          </div>
+          {error && <p className="text-xs font-600 text-rose-600 bg-rose-50 rounded-xl px-3 py-2.5">{error}</p>}
+          <button type="submit" disabled={busy} className="w-full flex items-center justify-center gap-2 rounded-xl bg-ink-900 text-white px-4 py-3 text-sm font-800 hover:bg-ink-800 disabled:opacity-60 transition-colors">
+            {busy ? <span className="w-4 h-4 rounded-full border-2 border-white/40 border-t-white animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+            {busy ? 'Checking access…' : 'Sign in to admin panel'}
+          </button>
+          <button type="button" onClick={() => navigate('/')} className="w-full text-xs font-700 text-ink-400 hover:text-ink-600">Back to SemVault home</button>
+        </form>
+      </div>
+    </div>
   );
 }
 
@@ -148,6 +255,7 @@ function AppInner() {
   const [studyActivity, setStudyActivity] = useState<StudyActivity[]>([]);
   const [bookmarks, setBookmarks] = useState<string[]>([]);
   const [personalExams, setPersonalExams] = useState<PersonalExam[]>([]);
+  const [myRole, setMyRole] = useState<StaffRole>('user');
   const searchRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLDivElement>(null);
 
@@ -164,6 +272,12 @@ function AppInner() {
       listener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    void getMyRole(session).then((role) => { if (active) setMyRole(role); });
+    return () => { active = false; };
+  }, [session]);
 
   useEffect(() => {
     let active = true;
@@ -207,7 +321,7 @@ function AppInner() {
   useEffect(() => {
     let active = true;
     async function loadResources() {
-      const { data, error } = await supabase.from('resources').select('*').order('created_at', { ascending: false });
+      const { data, error } = await supabase.from('resources').select('*').eq('status', 'approved').order('created_at', { ascending: false });
       if (active && !error && data) {
         setResources([...data.map((row) => storedToResource(row as StoredResource)), ...INITIAL_RESOURCES]);
       }
@@ -304,6 +418,8 @@ function AppInner() {
       file_size: file ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : input.fileSize,
       pages: input.pages,
       file_path: filePath,
+      status: 'pending',
+      uploader_id: session?.user.id ?? null,
     }).select('*').maybeSingle();
 
     if (error || !data) {
@@ -312,7 +428,7 @@ function AppInner() {
       throw new Error('Could not save this resource. Please try again.');
     }
 
-    setResources((prev) => [storedToResource(data as StoredResource), ...prev]);
+    // New uploads await moderation — they appear in the library once approved.
   }
 
   async function toggleBookmark(resourceId: string): Promise<void> {
@@ -375,6 +491,7 @@ function AppInner() {
         dark={dark}
         onToggleTheme={toggleDark}
         session={session}
+        role={myRole}
         onAuth={() => setAuthOpen(true)}
         onSignOut={() => void supabase.auth.signOut()}
         onNavigate={scrollToSection}
@@ -434,7 +551,7 @@ function AppInner() {
 
           {/* Right rail */}
           <aside className="hidden lg:block space-y-5">
-            <ExamWidget />
+            <ExamWidget branch={branch} semester={semester} />
             <StatCard resources={resources} />
             <ContributorsCard resources={resources} />
           </aside>
@@ -522,6 +639,7 @@ function Navbar({
   dark,
   onToggleTheme,
   session,
+  role,
   onAuth,
   onSignOut,
   onNavigate,
@@ -532,6 +650,7 @@ function Navbar({
   dark: boolean;
   onToggleTheme: () => void;
   session: Session | null;
+  role: StaffRole;
   onAuth: () => void;
   onSignOut: () => void;
   onNavigate: (target: string) => void;
@@ -563,6 +682,11 @@ function Navbar({
           <button onClick={() => onNavigate('branches')} className="px-3 py-2 rounded-lg hover:bg-ink-100 hover:text-ink-900 transition-colors">Branches</button>
           <button onClick={() => onNavigate('contributors')} className="px-3 py-2 rounded-lg hover:bg-ink-100 hover:text-ink-900 transition-colors">Contributors</button>
           <button onClick={() => onNavigate('about')} className="px-3 py-2 rounded-lg hover:bg-ink-100 hover:text-ink-900 transition-colors">About</button>
+          {(role === 'admin' || role === 'moderator') && (
+            <button onClick={() => { window.history.pushState({}, '', '/admin'); window.dispatchEvent(new PopStateEvent('popstate')); }} className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-brand-700 dark:text-brand-300 font-700 hover:bg-brand-50 dark:hover:bg-white/10 transition-colors">
+              <ShieldCheck className="w-4 h-4" /> Admin
+            </button>
+          )}
         </nav>
 
         <div className="flex items-center gap-2">
@@ -938,8 +1062,71 @@ function EmptyState({ onContribute }: { onContribute: () => void }) {
 }
 
 /* ------------------------------- Exam widget ------------------------------- */
-function ExamWidget() {
-  const urgent = [...EXAMS].sort((a, b) => a.daysLeft - b.daysLeft);
+type DbExam = {
+  id: string;
+  title: string;
+  exam_type: string;
+  branch_id: string | null;
+  semester: number | null;
+  subject: string | null;
+  exam_date: string;
+  start_time: string | null;
+  end_time: string | null;
+  venue: string | null;
+};
+
+function ExamWidget({ branch, semester }: { branch: BranchId; semester: number }) {
+  const [exams, setExams] = useState<DbExam[] | null>(null);
+  const [subscribeOpen, setSubscribeOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const { data } = await supabase
+        .from('exams')
+        .select('*')
+        .or(`branch_id.is.null,branch_id.eq.${branch}`)
+        .or(`semester.is.null,semester.eq.${semester}`)
+        .gte('exam_date', today)
+        .order('exam_date', { ascending: true })
+        .limit(6);
+      if (active) setExams((data ?? []) as DbExam[]);
+    })();
+    return () => { active = false; };
+  }, [branch, semester]);
+
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const urgent = (exams ?? [])
+    .filter((e) => e.exam_date >= todayKey)
+    .map((e) => ({ ...e, daysLeft: Math.max(0, Math.round((new Date(e.exam_date + 'T00:00:00').getTime() - new Date(todayKey + 'T00:00:00').getTime()) / 86400000)) }));
+
+  function downloadIcs(exam: DbExam) {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const dt = (date: string, time?: string | null) => date.replace(/-/g, '') + 'T' + (time ?? '090000').replace(':', '') + '00';
+    const lines = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//SemVault//Exam//EN',
+      'BEGIN:VEVENT',
+      `UID:${exam.id}@semvault`,
+      `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`,
+      `DTSTART:${dt(exam.exam_date, exam.start_time)}`,
+      `DTEND:${dt(exam.exam_date, exam.end_time ?? exam.start_time)}`,
+      `SUMMARY:${exam.title}`,
+      `LOCATION:${exam.venue ?? 'TBA'}`,
+      'BEGIN:VALARM', 'TRIGGER:-P1D', 'ACTION:DISPLAY', `DESCRIPTION:${exam.title}`, 'END:VALARM',
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const blob = new Blob([lines], { type: 'text/calendar' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${exam.title.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const feedUrl = `${window.location.origin}/functions/v1/ics-feed?branch=${branch}&semester=${semester}`;
+
   return (
     <div className="glass-shine glass rounded-2xl overflow-hidden animate-slide-up">
       <div className="flex items-center gap-2 px-4 py-3 border-b border-ink-100/60 bg-gradient-to-r from-amber-50/60 to-transparent">
@@ -948,44 +1135,92 @@ function ExamWidget() {
         </div>
         <div className="flex-1">
           <div className="font-display font-700 text-sm">Exam Countdown</div>
-          <div className="text-[11px] text-ink-400 font-500">Upcoming this semester</div>
+          <div className="text-[11px] text-ink-400 font-500">{branch.toUpperCase()} · Sem {semester} · upcoming</div>
         </div>
         <Flame className="w-4 h-4 text-amber-500" />
       </div>
       <div className="p-2 space-y-1">
-        {urgent.map((ex, i) => (
-          <div
-            key={ex.id}
-            className="flex items-center gap-3 px-2.5 py-2.5 rounded-xl hover:bg-ink-50 transition-colors"
-            style={{ animationDelay: `${i * 60}ms` }}
-          >
-            <div
-              className={`shrink-0 w-12 h-12 rounded-xl grid place-items-center text-center border transition-transform duration-200 hover:scale-110 ${
-                ex.daysLeft <= 3
-                  ? 'bg-rose-50 border-rose-200 text-rose-600 animate-pop'
-                  : ex.daysLeft <= 8
-                  ? 'bg-amber-50 border-amber-200 text-amber-700'
-                  : 'bg-ink-50 border-ink-200 text-ink-500'
-              }`}
-            >
+        {exams === null ? (
+          <div className="grid place-items-center py-8"><span className="w-5 h-5 rounded-full border-2 border-ink-200 border-t-brand-500 animate-spin" /></div>
+        ) : urgent.length === 0 ? (
+          <p className="text-xs text-ink-400 text-center py-6">No upcoming exams for this branch and semester yet.</p>
+        ) : urgent.map((ex) => (
+          <div key={ex.id} className="group flex items-center gap-3 px-2.5 py-2.5 rounded-xl hover:bg-ink-50 dark:hover:bg-white/5 transition-colors">
+            <div className={`shrink-0 w-12 h-12 rounded-xl grid place-items-center text-center border transition-transform duration-200 group-hover:scale-105 ${ex.daysLeft <= 3 ? 'bg-rose-50 border-rose-200 text-rose-600' : ex.daysLeft <= 8 ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-ink-50 border-ink-200 text-ink-500'}`}>
               <div className="leading-none">
-                <div className="text-lg font-display font-800">{ex.daysLeft}</div>
-                <div className="text-[9px] font-600 uppercase tracking-wide">days</div>
+                <div className="text-lg font-display font-800 tabular-nums">{ex.daysLeft}</div>
+                <div className="text-[9px] font-600 uppercase tracking-wide">{ex.daysLeft === 1 ? 'day' : 'days'}</div>
               </div>
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-700 truncate">{ex.title}</div>
-              <div className="text-[11px] text-ink-400 font-500 mt-0.5">{ex.date}</div>
+              <div className="text-[11px] text-ink-400 font-500 mt-0.5">
+                {new Date(ex.exam_date + 'T00:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}{ex.venue ? ` · ${ex.venue}` : ''}
+              </div>
             </div>
-            <span
-              className={`text-[9px] font-700 uppercase tracking-wide px-1.5 py-0.5 rounded ${
-                ex.type === 'midterm' ? 'bg-amber-100 text-amber-700' : ex.type === 'endterm' ? 'bg-rose-100 text-rose-700' : ex.type === 'quiz' ? 'bg-sky-100 text-sky-700' : 'bg-brand-100 text-brand-700'
-              }`}
+            <button
+              onClick={() => downloadIcs(ex)}
+              className="p-1.5 rounded-lg text-ink-300 hover:text-brand-600 hover:bg-brand-50 dark:hover:bg-white/10 transition-colors opacity-0 group-hover:opacity-100"
+              title="Add to calendar (.ics)"
             >
-              {ex.type}
+              <CalSubscribe className="w-4 h-4" />
+            </button>
+            <span className={`text-[9px] font-700 uppercase tracking-wide px-1.5 py-0.5 rounded ${ex.exam_type === 'midterm' ? 'bg-amber-100 text-amber-700' : ex.exam_type === 'endterm' ? 'bg-rose-100 text-rose-700' : ex.exam_type === 'quiz' ? 'bg-sky-100 text-sky-700' : 'bg-brand-100 text-brand-700'}`}>
+              {ex.exam_type}
             </span>
           </div>
         ))}
+      </div>
+      {exams !== null && (
+        <button onClick={() => setSubscribeOpen(true)} className="w-full flex items-center justify-center gap-2 py-3 border-t border-ink-100/60 text-xs font-800 text-brand-700 dark:text-brand-300 hover:bg-brand-50/50 dark:hover:bg-white/5 transition-colors">
+          <CalSubscribe className="w-3.5 h-3.5" /> Subscribe to calendar
+        </button>
+      )}
+      {subscribeOpen && <SubscribeModal feedUrl={feedUrl} branch={branch} semester={semester} onClose={() => setSubscribeOpen(false)} />}
+    </div>
+  );
+}
+
+function SubscribeModal({ feedUrl, branch, semester, onClose }: { feedUrl: string; branch: BranchId; semester: number; onClose: () => void }) {
+  const { push } = useToast();
+  const [copied, setCopied] = useState(false);
+  const webcal = feedUrl.replace(/^https:/, 'webcal:');
+  const googleUrl = `https://calendar.google.com/calendar/u/0/r?cid=${btoa(unescape(encodeURIComponent(webcal))).replace(/=+$/, '')}`;
+  const outlookUrl = `https://outlook.live.com/calendar/0/addfromcalendar?calendartype=other&url=${encodeURIComponent(webcal)}`;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(feedUrl);
+      setCopied(true);
+      push('success', 'Feed link copied.');
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      push('error', 'Could not copy — select the link manually.');
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6">
+      <div className="absolute inset-0 bg-ink-950/40 backdrop-blur-md animate-fade-in" onClick={onClose} />
+      <div className="relative glass-strong w-full sm:max-w-md sm:rounded-[24px] rounded-t-[24px] overflow-hidden animate-scale-in">
+        <div className="px-6 py-5 border-b border-ink-100 dark:border-white/10">
+          <h3 className="font-display font-800 text-lg">Subscribe to exam calendar</h3>
+          <p className="text-xs text-ink-400 mt-1">{branch.toUpperCase()} · Semester {semester} — updates automatically when admins change exams.</p>
+        </div>
+        <div className="p-6 space-y-4">
+          <div className="flex items-center gap-2 rounded-xl bg-ink-100/70 dark:bg-white/10 px-3 py-2.5">
+            <code className="flex-1 text-[11px] font-mono truncate text-ink-600 dark:text-ink-200">{feedUrl}</code>
+            <button onClick={() => void copy()} className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-white/10 text-ink-400 hover:text-brand-600" title="Copy feed URL">
+              {copied ? <CheckCircle2 className="w-4 h-4 text-brand-600" /> : <CopyIcon className="w-4 h-4" />}
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <a href={googleUrl} target="_blank" rel="noopener noreferrer" className="rounded-xl border border-ink-200 dark:border-white/10 py-2.5 text-center text-xs font-700 hover:bg-ink-50 dark:hover:bg-white/10">Google</a>
+            <a href={webcal} className="rounded-xl border border-ink-200 dark:border-white/10 py-2.5 text-center text-xs font-700 hover:bg-ink-50 dark:hover:bg-white/10">Apple</a>
+            <a href={outlookUrl} target="_blank" rel="noopener noreferrer" className="rounded-xl border border-ink-200 dark:border-white/10 py-2.5 text-center text-xs font-700 hover:bg-ink-50 dark:hover:bg-white/10">Outlook</a>
+          </div>
+          <GhostBtn onClick={onClose} className="w-full justify-center">Close</GhostBtn>
+        </div>
       </div>
     </div>
   );

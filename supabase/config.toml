@@ -1,0 +1,4 @@
+project_id = "semvault"
+
+[functions.ics-feed]
+verify_jwt = false
